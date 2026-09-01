@@ -339,3 +339,147 @@ def evaluate_boundary_sharpness(adata_before, adata_after, endocrine_adata, conf
 #
 # results_df = pd.DataFrame(evaluation_metrics)
 # print(results_df)
+
+def evaluate_lpss(adata, species_info, config_name, human_prefix="GRCh38_", mouse_prefix="mm10_"):
+    """
+    Calculates the Lower Bound on the Proportion of Spot-Swapped Reads (LPSS).
+    It identifies human UMIs in mouse spots and mouse UMIs in human spots.
+    
+    species_info: A pandas Series or dictionary mapping barcode -> 'human' or 'mouse'.
+    """
+    human_genes = [g for g in adata.var_names if g.startswith(human_prefix)]
+    mouse_genes = [g for g in adata.var_names if g.startswith(mouse_prefix)]
+    
+    # Subset to barcodes we have species info for
+    valid_barcodes = [bc for bc in adata.obs_names if bc in species_info]
+    
+    if not valid_barcodes:
+        return pd.Series({'Configuration': config_name, 'LPSS': np.nan})
+        
+    human_spots = [bc for bc in valid_barcodes if species_info[bc] == 'human']
+    mouse_spots = [bc for bc in valid_barcodes if species_info[bc] == 'mouse']
+    
+    # Total UMIs
+    total_umis = adata[valid_barcodes, :].X.sum()
+    
+    # Misclassified UMIs: human genes in mouse spots
+    if mouse_spots and human_genes:
+        human_in_mouse_umis = adata[mouse_spots, :][:, human_genes].X.sum()
+    else:
+        human_in_mouse_umis = 0
+        
+    # Misclassified UMIs: mouse genes in human spots
+    if human_spots and mouse_genes:
+        mouse_in_human_umis = adata[human_spots, :][:, mouse_genes].X.sum()
+    else:
+        mouse_in_human_umis = 0
+        
+    total_misclassified = human_in_mouse_umis + mouse_in_human_umis
+    lpss = total_misclassified / total_umis if total_umis > 0 else np.nan
+    
+    return pd.Series({
+        'Configuration': config_name,
+        'Total_UMIs': total_umis,
+        'Misclassified_UMIs': total_misclassified,
+        'LPSS': lpss
+    })
+
+def evaluate_de_logfc(adata, group_labels, config_name, test_genes=None):
+    """
+    Evaluates the mean absolute Log Fold Change (LogFC) of genes between
+    two groups. Higher LogFC indicates better separation and cleaner data.
+    """
+    import numpy as np
+    import scanpy as sc
+    
+    bdata = adata.copy()
+    bdata.obs['group'] = bdata.obs_names.map(group_labels)
+    # Exclude 'border' spots and NaN
+    bdata = bdata[bdata.obs['group'].isin(['human', 'mouse'])].copy()
+    
+    if len(bdata.obs['group'].unique()) != 2:
+        return pd.Series({'Configuration': config_name, 'Mean_Abs_LogFC': np.nan})
+        
+    group1, group2 = bdata.obs['group'].unique()
+    
+    # Normalize
+    sc.pp.normalize_total(bdata, target_sum=1e4)
+    sc.pp.log1p(bdata)
+    
+    if test_genes is not None:
+        valid_genes = [g for g in test_genes if g in bdata.var_names]
+        bdata = bdata[:, valid_genes]
+        
+    mask1 = bdata.obs['group'] == group1
+    mask2 = bdata.obs['group'] == group2
+    
+    mean1 = np.asarray(bdata[mask1].X.mean(axis=0)).ravel()
+    mean2 = np.asarray(bdata[mask2].X.mean(axis=0)).ravel()
+    
+    # Calculate log2 fold change
+    logfc = mean1 - mean2
+    mean_abs_logfc = np.mean(np.abs(logfc))
+    
+    return pd.Series({
+        'Configuration': config_name,
+        'Mean_Abs_LogFC': mean_abs_logfc
+    })
+
+def evaluate_ari(adata, species_info, config_name):
+    """
+    Calculates the Adjusted Rand Index (ARI) by clustering the data and
+    comparing it to the ground truth species labels (human vs mouse).
+    Higher ARI means the expression profiles cluster better according to species.
+    """
+    import scanpy as sc
+    from sklearn.metrics import adjusted_rand_score
+    import numpy as np
+    
+    bdata = adata.copy()
+    bdata.obs['species'] = bdata.obs_names.map(species_info)
+    bdata = bdata[bdata.obs['species'].isin(['human', 'mouse'])].copy()
+    
+    if len(bdata) == 0:
+        return pd.Series({'Configuration': config_name, 'ARI': np.nan})
+        
+    sc.pp.normalize_total(bdata, target_sum=1e4)
+    sc.pp.log1p(bdata)
+    sc.pp.pca(bdata)
+    sc.pp.neighbors(bdata, n_neighbors=15, n_pcs=40)
+    sc.tl.leiden(bdata, resolution=0.5, flavor='igraph')
+    
+    ari = adjusted_rand_score(bdata.obs['species'], bdata.obs['leiden'])
+    return pd.Series({'Configuration': config_name, 'ARI': ari})
+
+def evaluate_mse(adata, species_info, config_name, human_prefix="GRCh38_", mouse_prefix="mm10_"):
+    """
+    Calculates Mean Squared Error (MSE) on cross-species genes.
+    Since true expression for cross-species genes is exactly 0, 
+    MSE is simply the mean of the squared expression of misclassified genes.
+    Lower MSE is better.
+    """
+    import numpy as np
+    
+    human_genes = [g for g in adata.var_names if g.startswith(human_prefix)]
+    mouse_genes = [g for g in adata.var_names if g.startswith(mouse_prefix)]
+    
+    valid_barcodes = [bc for bc in adata.obs_names if bc in species_info and species_info[bc] in ['human', 'mouse']]
+    if not valid_barcodes:
+        return pd.Series({'Configuration': config_name, 'MSE': np.nan})
+        
+    human_spots = [bc for bc in valid_barcodes if species_info[bc] == 'human']
+    mouse_spots = [bc for bc in valid_barcodes if species_info[bc] == 'mouse']
+    
+    mse_human_in_mouse = 0
+    if mouse_spots and human_genes:
+        x = adata[mouse_spots, :][:, human_genes].X
+        mse_human_in_mouse = (x.power(2)).mean() if hasattr(x, 'power') else np.mean(x**2)
+        
+    mse_mouse_in_human = 0
+    if human_spots and mouse_genes:
+        x = adata[human_spots, :][:, mouse_genes].X
+        mse_mouse_in_human = (x.power(2)).mean() if hasattr(x, 'power') else np.mean(x**2)
+        
+    # Average MSE
+    mean_mse = (mse_human_in_mouse + mse_mouse_in_human) / 2
+    return pd.Series({'Configuration': config_name, 'MSE': mean_mse})

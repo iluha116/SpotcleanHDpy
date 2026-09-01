@@ -21,6 +21,7 @@ logger = logging.getLogger("SpotCleanHD_Full")
 
 def main():
     model = "github"
+
     spatial_clean = spatial_clean_github if model == "github" else spatial_clean_opus
     # ref_path = Path("../data/reference/CZ_human_islet_pancreas_reference.h5ad")
     data_dir = Path("data/FFPE-4.0.1/binned_outputs/square_008um")

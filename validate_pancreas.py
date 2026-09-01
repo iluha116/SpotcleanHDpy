@@ -68,7 +68,7 @@ def main():
     print("Running SpotCleanHD...")
     config = spatial_clean_opus.SpotCleanConfig(
         candidate_radii=(5, 10, 15),
-        maxit=10,
+        max_iter=10,
         tol=1.0,
         gene_chunk_size=100,
         verbose=True

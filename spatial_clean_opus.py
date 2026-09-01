@@ -388,8 +388,22 @@ class SpotCleanHD:
         tissue_idx = np.flatnonzero(tissue_mask)
 
         # Run EM decontamination
-        result = self._run_em(counts, tissue_idx)
-        return result
+        result_csc, per_spot_cont, loglh, n_genes = self._run_em(
+            counts, tissue_idx
+        )
+        
+        adata_out = adata[tissue_idx].copy()
+        adata_out.X = result_csc
+        adata_out.obs["per_spot_contamination"] = per_spot_cont
+        adata_out.uns["spotclean"] = {
+            "bleed_rate": self._contamination.bleed_rate,
+            "distal_rate": self._contamination.distal_rate,
+            "contamination_radius": self._contamination.best_radius,
+            "arc_score": self._arc_score,
+            "log_likelihoods": loglh,
+            "n_genes_decontaminated": n_genes,
+        }
+        return adata_out
 
     def fit_transform(self, adata: "anndata.AnnData") -> "anndata.AnnData":
         """Convenience: ``fit`` then ``transform`` on the same data."""
@@ -1140,7 +1154,7 @@ class SpotCleanHD:
         self,
         counts: sp.csc_matrix,
         tissue_idx: np.ndarray,
-    ) -> "anndata.AnnData":
+    ) -> tuple[sp.csc_matrix, np.ndarray, list[float], int]:
         """Run the chunked EM decontamination loop.
 
         Processes genes in batches of ``config.gene_chunk_size`` to bound
@@ -1160,14 +1174,13 @@ class SpotCleanHD:
 
         Returns
         -------
-        anndata.AnnData
-            Tissue-only AnnData with decontaminated counts in ``.X``.
+        result_csc : sp.csc_matrix
+        per_spot_cont : np.ndarray
+        all_loglh : list[float]
+        n_genes_em : int
         """
-        import anndata as ad
-
         assert self._contamination is not None
         assert self._proximal_graph is not None
-        assert self._gene_mask is not None
 
         r: float = self._contamination.bleed_rate
         c: float = self._contamination.distal_rate
@@ -1176,25 +1189,10 @@ class SpotCleanHD:
         n_total: int = counts.shape[0]
         n_genes_all: int = counts.shape[1]
         n_tissue: int = tissue_idx.size
-        gene_mask: np.ndarray = self._gene_mask
 
-        gene_keep_idx: np.ndarray = np.flatnonzero(gene_mask)
-        gene_notkeep_idx: np.ndarray = np.flatnonzero(~gene_mask)
-        G_keep: int = gene_keep_idx.size
-
-        # ---- Pre-compute the bleed weight matrix (sparse) ----
-        # bleed_weight_mat = r * (c/N + (1-c)*W)
-        # Shape: (S × N).  The c/N term adds a uniform baseline to every
-        # entry of W, but we keep W sparse and add the dense part only
-        # when computing η (via scalar broadcast), to avoid densifying W.
-        #
-        # Instead of forming bleed_weight_mat explicitly (which would be
-        # dense due to the c/N floor), we decompose η computation:
-        #
-        #   η = μ @ [r*(1-c)*W]  +  r*c/N * sum_over_tissue(μ, axis=0→broadcast)
-        #       ↑ sparse matmul ↑    ↑ scalar per gene, broadcast to N ↑
-        #
-        # This keeps the core matmul sparse.
+        # RUN EM ON ALL GENES
+        gene_keep_idx: np.ndarray = np.arange(n_genes_all)
+        G_keep: int = n_genes_all
 
         r_prox: float = r * (1.0 - c)     # proximal bleeding coefficient
         r_dist_over_N: float = r * c / n_total  # distal coefficient per spot
@@ -1237,16 +1235,11 @@ class SpotCleanHD:
                 )
 
             # ---- Extract raw data for this chunk ----
-            # raw_data: (G_chunk × N) — sparse, then convert to dense for
-            # element-wise ops.  Shape bounded by (chunk_size × N).
             raw_chunk_sp: sp.csc_matrix = counts[:, chunk_gene_idx].T.tocsc()
-            # raw_chunk_sp shape: (G_chunk × N)
-
             raw_chunk: np.ndarray = raw_chunk_sp.toarray()  # (G_chunk × N) dense
             raw_ts_chunk: np.ndarray = raw_chunk[:, tissue_idx]  # (G_chunk × S)
 
             # ---- Initialise μ (decont_data) ----
-            # scale_factor = rowSums(raw_all) / rowSums(raw_tissue)
             total_all: np.ndarray = raw_chunk.sum(axis=1)       # (G_chunk,)
             total_ts: np.ndarray = raw_ts_chunk.sum(axis=1)     # (G_chunk,)
             scale_factor: np.ndarray = np.divide(
@@ -1255,19 +1248,10 @@ class SpotCleanHD:
                 where=total_ts > 0,
             )
             decont: np.ndarray = raw_ts_chunk * scale_factor[:, np.newaxis]
-            # decont shape: (G_chunk × S) — the current μ estimate
 
             # ---- EM iterations ----
             for it in range(1, self.config.max_iter + 1):
                 # === E-step ===
-                # η[g, j] = sum_t μ[g,t] * bleed_weight[t,j]  +  (1-r)*μ[g,j]*I(tissue)
-                #
-                # Decomposed to avoid densifying W:
-                #   η_proximal = μ @ W_scaled_csr     (G_chunk×S @ S×N = G_chunk×N, sparse→dense)
-                #   η_distal   = r_dist_over_N * sum_t μ[g,t]  (broadcast to N columns)
-                #   η[:, tissue] += (1-r) * μ
-
-                # Proximal: sparse matmul then densify
                 eta: np.ndarray = (
                     sp.csr_matrix(decont) @ W_scaled_csr
                 ).toarray()  # (G_chunk × N)
@@ -1282,22 +1266,16 @@ class SpotCleanHD:
                 # Guard against zero η (would cause 0/0)
                 np.maximum(eta, 1e-10, out=eta)
 
-                # === Posterior fractional assignments (collapsed to 2-D) ===
-
-                # S_ = (1-r) * Y_tissue * μ / η_tissue
+                # === Posterior fractional assignments ===
                 eta_tissue: np.ndarray = eta[:, tissue_idx]  # (G_chunk × S)
                 S_: np.ndarray = (1.0 - r) * raw_ts_chunk * decont / eta_tissue
 
                 # C_ = μ * r * [(1-c) * (Y/η) @ W^T + c/N * rowSums(Y/η)]
-                # (Y/η) is (G_chunk × N) dense;  W^T is (N × S) sparse
                 Y_over_eta: np.ndarray = raw_chunk / eta  # (G_chunk × N)
-
-                # Term 1: (Y/η) @ W^T  →  (G_chunk × N) @ (N × S) sparse matmul
                 Y_eta_Wt: np.ndarray = (
                     sp.csr_matrix(Y_over_eta) @ W_T_csc
                 ).toarray()  # (G_chunk × S)
 
-                # Term 2: rowSums(Y/η) — scalar broadcast
                 row_sums_Y_eta: np.ndarray = Y_over_eta.sum(axis=1)  # (G_chunk,)
 
                 C_: np.ndarray = decont * (
@@ -1307,32 +1285,25 @@ class SpotCleanHD:
 
                 # === M-step ===
                 decont_new: np.ndarray = S_ + C_
-
-                # Handle NaN (from 0/0 in sparse regions)
                 np.nan_to_num(decont_new, nan=0.0, posinf=0.0, neginf=0.0, copy=False)
 
                 # === Convergence check ===
                 max_diff: float = float(np.max(np.abs(decont_new - decont)))
 
                 # === Log-likelihood (Poisson) ===
-                # ℓ = Σ [Y·log(η) − η]
                 with np.errstate(divide="ignore", invalid="ignore"):
                     log_eta = np.log(eta)
                     log_eta[~np.isfinite(log_eta)] = 0.0
-                loglh: float = float(
-                    np.sum(raw_chunk * log_eta - eta)
-                )
+                loglh: float = float(np.sum(raw_chunk * log_eta - eta))
 
                 decont = decont_new
-
-                # Free intermediates within the iteration
                 del eta, eta_tissue, S_, C_, Y_over_eta, Y_eta_Wt, decont_new
 
                 if it > 1 and max_diff < self.config.tol:
                     if self.config.verbose:
                         logger.info(
-                            "    Converged at iteration %d (max_diff=%.4f, "
-                            "loglik=%.2f)", it, max_diff, loglh,
+                            "    Converged at iteration %d (max_diff=%.4f, loglik=%.2f)", 
+                            it, max_diff, loglh,
                         )
                     all_loglh.append(loglh)
                     break
@@ -1344,99 +1315,23 @@ class SpotCleanHD:
                     )
                 all_loglh.append(loglh)
 
-            # ---- Write chunk result into the pre-allocated output ----
-            # decont is (G_chunk × S).  We need to write rows (genes) into
-            # the output which is (S × n_genes_all) transposed.
-            # result_lil is (n_tissue × n_genes_all).
+            # ---- Write chunk result ----
             for local_g, global_g in enumerate(chunk_gene_idx):
-                row_data = decont[local_g, :]
-                result_lil[:, global_g] = row_data[:, np.newaxis]
+                result_lil[:, global_g] = decont[local_g, :][:, np.newaxis]
 
-            # Free the chunk arrays
             del raw_chunk, raw_chunk_sp, raw_ts_chunk, decont
             gc.collect()
 
-        # ---- Handle non-decontaminated genes (sparse chunked scaling) ----
-        # For genes that didn't go through EM, we just scale:
-        #   result[g, :] = Y[g, tissue] * (sum_all(Y[g,:]) / sum_tissue(Y[g,:]))
-        # We compute scale factors via sparse sums (no dense allocation)
-        # and process genes in bounded chunks to stay under memory limits.
-        if gene_notkeep_idx.size > 0:
-            nk_total = gene_notkeep_idx.size
-            nk_chunks = int(np.ceil(nk_total / chunk_size))
-
-            if self.config.verbose:
-                logger.info(
-                    "Scaling %d non-decontaminated genes in %d chunks...",
-                    nk_total, nk_chunks,
-                )
-
-            for nk_i in range(nk_chunks):
-                nk_start = nk_i * chunk_size
-                nk_end = min(nk_start + chunk_size, nk_total)
-                nk_gene_idx = gene_notkeep_idx[nk_start:nk_end]
-
-                # Sparse slice — never densified at full scale
-                nk_sp = counts[:, nk_gene_idx]             # (N × chunk) CSC
-
-                # Scale factors via sparse sums
-                total_all_nk = np.asarray(
-                    nk_sp.sum(axis=0)
-                ).ravel().astype(np.float64)                # (chunk,)
-                ts_nk_sp = nk_sp[tissue_idx, :]             # (S × chunk) sparse
-                total_ts_nk = np.asarray(
-                    ts_nk_sp.sum(axis=0)
-                ).ravel().astype(np.float64)                # (chunk,)
-
-                scale_nk = np.divide(
-                    total_all_nk, total_ts_nk,
-                    out=np.ones(len(nk_gene_idx), dtype=np.float64),
-                    where=total_ts_nk > 0,
-                )
-
-                # Densify only the tissue chunk (chunk × S, bounded)
-                ts_dense = ts_nk_sp.toarray()               # (S × chunk)
-                scaled = ts_dense * scale_nk[np.newaxis, :]  # broadcast scale
-
-                for local_g, global_g in enumerate(nk_gene_idx):
-                    result_lil[:, global_g] = scaled[:, local_g][:, np.newaxis]
-
-                del nk_sp, ts_nk_sp, ts_dense, scaled
-            gc.collect()
-
-        # ---- Convert to CSC for final output ----
+        # ---- Final output ----
         result_csc: sp.csc_matrix = result_lil.tocsc()
         del result_lil
         gc.collect()
 
-        # ---- Per-spot contamination rate ----
         per_spot_cont = self._compute_per_spot_contamination(
             result_csc, tissue_idx, r, c, W, n_total,
         )
 
-        # ---- Build output AnnData ----
-        # result_csc is (n_tissue × n_genes_all)
-        adata_out = ad.AnnData(
-            X=result_csc,
-            var={"gene_index": np.arange(n_genes_all)},
-        )
-        adata_out.obs["per_spot_contamination"] = per_spot_cont
-        adata_out.uns["spotclean"] = {
-            "bleed_rate": r,
-            "distal_rate": c,
-            "contamination_radius": self._contamination.best_radius,
-            "arc_score": self._arc_score,
-            "log_likelihoods": all_loglh,
-            "n_genes_decontaminated": int(gene_mask.sum()),
-        }
-
-        if self.config.verbose:
-            logger.info(
-                "EM complete. Output: %d tissue spots × %d genes.",
-                result_csc.shape[0], result_csc.shape[1],
-            )
-
-        return adata_out
+        return result_csc, per_spot_cont, all_loglh, int(self._gene_mask.sum())
 
     # ------------------------------------------------------------------
     # 13.  Per-spot contamination rate
