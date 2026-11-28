@@ -3,3 +3,15 @@
 data
 reference
 results
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.DS_Store
+plots/
+*.h5ad
+*.mtx
