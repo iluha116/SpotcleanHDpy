@@ -36,7 +36,7 @@ def load_exported_data(data_dir):
     r_adata.obs_names = pd.Index(r_bcs)
     return raw_adata, r_adata
 
-def diagnose(name, data_dir, opus_h5ad, markers):
+def diagnose(name, data_dir, spotcleanhd_h5ad, markers):
     print(f"\n{'='*60}")
     print(f"DIAGNOSING: {name}")
     print(f"{'='*60}")
@@ -45,27 +45,40 @@ def diagnose(name, data_dir, opus_h5ad, markers):
     print(f"Raw shape: {raw_adata.shape}")
     print(f"R decont shape: {r_adata.shape}")
 
-    if not os.path.exists(opus_h5ad):
-        print(f"Opus results not found at {opus_h5ad}")
-        return
-    opus_adata = sc.read_h5ad(opus_h5ad)
-    print(f"Opus shape: {opus_adata.shape}")
+    if not os.path.exists(spotcleanhd_h5ad):
+        legacy_h5ad = spotcleanhd_h5ad.replace(
+            "_SpotCleanHD_", "_PythonOpus_"
+        )
+        if os.path.exists(legacy_h5ad):
+            spotcleanhd_h5ad = legacy_h5ad
+        else:
+            print(f"SpotCleanHD results not found at {spotcleanhd_h5ad}")
+            return
+
+    spotcleanhd_adata = sc.read_h5ad(spotcleanhd_h5ad)
+    print(f"SpotCleanHD shape: {spotcleanhd_adata.shape}")
 
     # Align barcodes
-    common_bcs = sorted(set(raw_adata.obs_names) & set(r_adata.obs_names) & set(opus_adata.obs_names))
+    common_bcs = sorted(
+        set(raw_adata.obs_names)
+        & set(r_adata.obs_names)
+        & set(spotcleanhd_adata.obs_names)
+    )
     print(f"Common barcodes: {len(common_bcs)}")
 
     raw = raw_adata[common_bcs].copy()
     r = r_adata[common_bcs].copy()
-    opus = opus_adata[common_bcs].copy()
+    spotcleanhd_result = spotcleanhd_adata[common_bcs].copy()
 
     # Align genes
-    common_genes = sorted(set(raw.var_names) & set(r.var_names) & set(opus.var_names))
+    common_genes = sorted(
+        set(raw.var_names) & set(r.var_names) & set(spotcleanhd_result.var_names)
+    )
     print(f"Common genes: {len(common_genes)}")
 
     raw = raw[:, common_genes].copy()
     r = r[:, common_genes].copy()
-    opus = opus[:, common_genes].copy()
+    spotcleanhd_result = spotcleanhd_result[:, common_genes].copy()
 
     def to_dense(X):
         if sp.issparse(X):
@@ -74,22 +87,22 @@ def diagnose(name, data_dir, opus_h5ad, markers):
 
     raw_X = to_dense(raw.X)
     r_X = to_dense(r.X)
-    opus_X = to_dense(opus.X)
+    spotcleanhd_X = to_dense(spotcleanhd_result.X)
 
     # 1. Global stats
     print("\n--- Global Matrix Stats ---")
     print(f"Raw  total UMIs: {raw_X.sum():.0f}")
     print(f"R    total UMIs: {r_X.sum():.0f}")
-    print(f"Opus total UMIs: {opus_X.sum():.0f}")
+    print(f"SpotCleanHD total UMIs: {spotcleanhd_X.sum():.0f}")
 
-    # 2. Are R and Opus matrices identical?
-    diff_r_opus = np.abs(r_X - opus_X)
-    print("\n--- R vs Opus difference ---")
-    print(f"Max absolute diff: {diff_r_opus.max():.6f}")
-    print(f"Mean absolute diff: {diff_r_opus.mean():.6f}")
-    print(f"Fraction of entries that differ (>1e-6): {(diff_r_opus > 1e-6).mean():.4%}")
-    print(f"Fraction of entries that differ (>0.01): {(diff_r_opus > 0.01).mean():.4%}")
-    print(f"Fraction of entries that differ (>1.0):  {(diff_r_opus > 1.0).mean():.4%}")
+    # 2. Are R and SpotCleanHD matrices identical?
+    diff_r_spotcleanhd = np.abs(r_X - spotcleanhd_X)
+    print("\n--- R vs SpotCleanHD difference ---")
+    print(f"Max absolute diff: {diff_r_spotcleanhd.max():.6f}")
+    print(f"Mean absolute diff: {diff_r_spotcleanhd.mean():.6f}")
+    print(f"Fraction of entries that differ (>1e-6): {(diff_r_spotcleanhd > 1e-6).mean():.4%}")
+    print(f"Fraction of entries that differ (>0.01): {(diff_r_spotcleanhd > 0.01).mean():.4%}")
+    print(f"Fraction of entries that differ (>1.0):  {(diff_r_spotcleanhd > 1.0).mean():.4%}")
 
     # 3. Are R and Raw matrices identical? (sanity check)
     diff_r_raw = np.abs(r_X - raw_X)
@@ -107,23 +120,23 @@ def diagnose(name, data_dir, opus_h5ad, markers):
         gi = list(common_genes).index(marker)
         raw_v = raw_X[:, gi]
         r_v = r_X[:, gi]
-        opus_v = opus_X[:, gi]
+        spotcleanhd_v = spotcleanhd_X[:, gi]
         
-        corr_r_opus = np.corrcoef(r_v, opus_v)[0, 1] if np.std(r_v) > 0 and np.std(opus_v) > 0 else float('nan')
+        corr_r_spotcleanhd = np.corrcoef(r_v, spotcleanhd_v)[0, 1] if np.std(r_v) > 0 and np.std(spotcleanhd_v) > 0 else float('nan')
         corr_raw_r = np.corrcoef(raw_v, r_v)[0, 1] if np.std(raw_v) > 0 and np.std(r_v) > 0 else float('nan')
-        corr_raw_opus = np.corrcoef(raw_v, opus_v)[0, 1] if np.std(raw_v) > 0 and np.std(opus_v) > 0 else float('nan')
+        corr_raw_spotcleanhd = np.corrcoef(raw_v, spotcleanhd_v)[0, 1] if np.std(raw_v) > 0 and np.std(spotcleanhd_v) > 0 else float('nan')
         
         print(f"  {marker}:")
         print(f"    Raw   sum={raw_v.sum():.1f}, mean={raw_v.mean():.3f}, nonzero={np.count_nonzero(raw_v)}")
         print(f"    R     sum={r_v.sum():.1f},  mean={r_v.mean():.3f},  nonzero={np.count_nonzero(r_v)}")
-        print(f"    Opus  sum={opus_v.sum():.1f}, mean={opus_v.mean():.3f}, nonzero={np.count_nonzero(opus_v)}")
-        print(f"    R-Opus MAD={np.abs(r_v - opus_v).mean():.4f}, max_diff={np.abs(r_v - opus_v).max():.4f}")
-        print(f"    Corr(R,Opus)={corr_r_opus:.6f}, Corr(Raw,R)={corr_raw_r:.6f}, Corr(Raw,Opus)={corr_raw_opus:.6f}")
+        print(f"    SpotCleanHD sum={spotcleanhd_v.sum():.1f}, mean={spotcleanhd_v.mean():.3f}, nonzero={np.count_nonzero(spotcleanhd_v)}")
+        print(f"    R-SpotCleanHD MAD={np.abs(r_v - spotcleanhd_v).mean():.4f}, max_diff={np.abs(r_v - spotcleanhd_v).max():.4f}")
+        print(f"    Corr(R,SpotCleanHD)={corr_r_spotcleanhd:.6f}, Corr(Raw,R)={corr_raw_r:.6f}, Corr(Raw,SpotCleanHD)={corr_raw_spotcleanhd:.6f}")
 
     # 5. Correlation across all genes (per-spot)
-    per_spot_corr = [np.corrcoef(r_X[i], opus_X[i])[0,1] for i in range(len(common_bcs)) 
-                     if np.std(r_X[i]) > 0 and np.std(opus_X[i]) > 0]
-    print("\n--- Per-spot correlation (R vs Opus, all genes) ---")
+    per_spot_corr = [np.corrcoef(r_X[i], spotcleanhd_X[i])[0,1] for i in range(len(common_bcs))
+                     if np.std(r_X[i]) > 0 and np.std(spotcleanhd_X[i]) > 0]
+    print("\n--- Per-spot correlation (R vs SpotCleanHD, all genes) ---")
     print(f"  Mean corr: {np.mean(per_spot_corr):.6f}")
     print(f"  Min corr:  {np.min(per_spot_corr):.6f}")
     print(f"  Median:    {np.median(per_spot_corr):.6f}")
@@ -133,12 +146,12 @@ if __name__ == "__main__":
     diagnose(
         "Pancreatic Cancer",
         "data/pancreatic_cancer_exported",
-        "results/pancreatic_PythonOpus_clean.h5ad",
+        "results/pancreatic_SpotCleanHD_clean.h5ad",
         ["TM4SF1", "PRSS1"]
     )
     diagnose(
         "Colorectal Cancer",
         "data/colorectal_cancer_exported",
-        "results/colorectal_PythonOpus_clean.h5ad",
+        "results/colorectal_SpotCleanHD_clean.h5ad",
         ["IGHG4", "IGHG3", "IGHG1"]
     )

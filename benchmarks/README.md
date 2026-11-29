@@ -95,6 +95,10 @@ The main entry points are:
 - `plot_paper_reproductions.py`: generate detailed spatial plots;
 - `run_pancreatic.py` and `run_colorectal.py`: exploratory tissue comparisons.
 
+The measured three-run summary and cleaning-quality table are reported in the
+root README. Figures use the panel labels **Raw**, **R SpotClean**, and
+**SpotCleanHD**.
+
 Large source data, generated `.h5ad`/Matrix Market files, and generated plots
 are deliberately excluded from version control. The compact summary figure
 used by the project README is stored in `docs/assets/`.

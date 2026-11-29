@@ -14,4 +14,8 @@ Initial public alpha release.
 - Added synthetic regression tests and R/Python benchmark documentation.
 - Added a matched, repeatable R/Python runtime benchmark with environment and
   README-ready reports.
+- Recorded three-run benchmark results: SpotCleanHD was 1.57×–2.53× faster
+  than the original R model call on the three upstream Visium examples.
+- Standardized benchmark figures and output names on the SpotCleanHD project
+  name while retaining compatibility with legacy cached filenames.
 - Added source and wheel packaging plus a trusted PyPI publishing workflow.

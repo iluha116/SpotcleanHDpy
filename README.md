@@ -34,10 +34,11 @@ The main scalability changes are:
 The chimeric validation below shows comparable cleaning behaviour to the R
 implementation: expression contrast is similar, cross-species contamination is
 reduced on all three datasets, and the Python result is close to the R result
-while not being numerically identical. During development, SpotCleanHD was also
-observed to run faster on standard Visium. A reproducible matched timing
-benchmark is now included; exact runtime numbers will be added after it is run
-on the official datasets and the machine details are recorded.
+while not being numerically identical. On the same three standard-Visium
+examples, the matched benchmark below measured SpotCleanHD at 1.57×–2.53× the
+speed of the original R model call. The original implementation failed with an
+out-of-memory error on the motivating Visium HD analysis; SpotCleanHD completed
+that workflow using its sparse, chunked implementation.
 
 ## Installation
 
@@ -141,14 +142,26 @@ project. The benchmark used radii `(5, 10, 15, 20, 25, 30)`, 50 EM iterations,
 tolerance `1.0`, a `0.1` mean-expression cutoff, and at least 2,000 genes for
 parameter fitting.
 
-![Raw, R SpotClean, and Python comparison across three chimeric datasets](https://raw.githubusercontent.com/iluha116/SpotcleanHDpy/master/docs/assets/cross_dataset_comparison.png)
+![Raw, R SpotClean, and SpotCleanHD comparison across three chimeric datasets](https://raw.githubusercontent.com/iluha116/SpotcleanHDpy/master/docs/assets/cross_dataset_comparison.png)
 
-| Metric | Observed result for this Python port |
-| --- | --- |
-| LPSS cross-species contamination (lower is better) | Lower than raw on all three datasets; lower than R SpotClean on S1 and S2, slightly higher than R on S3 |
-| Mean absolute log fold-change (higher is better) | Similar to raw and R; best on S1, between raw and R on S2 and S3 |
-| Adjusted Rand index (higher is better) | Mixed: improved over raw on S2, lower on S1, approximately unchanged on S3 |
-| Cross-species MSE (lower is better) | Worse than raw and close to the R output, showing a cleanup/fidelity trade-off |
+| Dataset | Model | LPSS ↓ | MeanAbsLogFC ↑ | ARI ↑ | MSE ↓ |
+| --- | --- | ---: | ---: | ---: | ---: |
+| S1 | Raw | 0.127742 | 0.016039 | 0.116443 | 1.831805 |
+| S1 | Original R SpotClean | 0.103672 | 0.016444 | 0.132108 | 2.641911 |
+| S1 | SpotCleanHD | **0.097747** | **0.016619** | 0.123963 | 2.522138 |
+| S2 | Raw | 0.224479 | **0.028018** | 0.206104 | **0.342442** |
+| S2 | Original R SpotClean | 0.191539 | 0.026481 | **0.224476** | 0.614343 |
+| S2 | SpotCleanHD | **0.178348** | 0.027798 | 0.178136 | 0.610166 |
+| S3 | Raw | 0.159658 | **0.018917** | 0.369630 | **0.047844** |
+| S3 | Original R SpotClean | **0.138323** | 0.017921 | **0.436693** | 0.068662 |
+| S3 | SpotCleanHD | 0.145159 | 0.018614 | 0.436388 | 0.075758 |
+
+LPSS, the primary cross-species contamination measure, decreased from raw data
+on all three slides. SpotCleanHD had the lowest LPSS on S1 and S2; R SpotClean
+was lower on S3. Expression contrast stayed close to both the raw and R values.
+ARI improved over raw on S1 and S3, was lower on S2, and nearly matched R on
+S3. MSE remained close to the R result but was higher than raw, illustrating the
+same cleanup/fidelity trade-off seen with the original method.
 
 The results support reduction of the primary cross-species contamination
 signal; they do not show universal improvement in every downstream metric.
@@ -167,15 +180,35 @@ cached-output times:
 
 ```bash
 python benchmarks/compare_models.py --force --repeats 3 \
+  --max-iter 50 --tol 1.0 \
   --gene-chunk-size 100
 ```
 
-The command creates detailed and summary CSV files, a README-ready Markdown
-table at `results/runtime_comparison.md`, and
-`results/benchmark_environment.json` with the machine and software versions.
-Timing data are not checked in yet because the external benchmark archive is
-not present in this repository. Download instructions are in
+| Dataset | Original R SpotClean, median (range) | SpotCleanHD, median (range) | Speedup |
+| --- | ---: | ---: | ---: |
+| S1 | 128.65 s (125.87–130.83) | 82.15 s (78.53–83.50) | **1.57×** |
+| S2 | 407.19 s (334.87–517.96) | 161.24 s (149.35–173.82) | **2.53×** |
+| S3 | 347.77 s (275.87–434.10) | 146.12 s (140.26–166.06) | **2.38×** |
+
+Each value summarizes three forced runs on one Apple-silicon MacBook with 8
+logical CPUs, macOS 15.7.9, Python 3.13.5, and R 4.5.3. These are single-machine
+measurements, not universal performance guarantees. The command also creates
+detailed CSV reports and `results/benchmark_environment.json`; generated
+outputs stay untracked because they depend on the external benchmark archive.
+Download and reproduction instructions are in
 [`benchmarks/README.md`](https://github.com/iluha116/SpotcleanHDpy/blob/master/benchmarks/README.md).
+
+### Spatial visual checks
+
+The exploratory paper-style panels place **Raw**, **R SpotClean**, and
+**SpotCleanHD** side by side with a shared color scale. Visual review of the
+pancreatic-cancer markers `TM4SF1` and `PRSS1`, and colorectal-cancer
+immunoglobulin markers including `IGHG1`, showed SpotCleanHD preserving the
+broad spatial patterns visible in both the raw and R-cleaned data. This is a
+qualitative sanity check rather than a quantitative performance claim. The
+panels can be regenerated with `benchmarks/run_pancreatic.py` and
+`benchmarks/run_colorectal.py`; their large source data and generated outputs
+are not included in the package.
 
 ## Package and repository layout
 

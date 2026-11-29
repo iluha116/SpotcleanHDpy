@@ -112,14 +112,19 @@ def plot_chimeric(dataset: str):
         sp_df = pd.read_csv(species_file)
         species_info = dict(zip(sp_df.iloc[:, 0], sp_df.iloc[:, 1]))
 
-    # ---- Load R and Opus results ----
+    # ---- Load R and SpotCleanHD results ----
     r_path = Path(f"results/{dataset}_R_clean.h5ad")
-    opus_path = Path(f"results/{dataset}_PythonOpus_clean.h5ad")
+    spotcleanhd_path = Path(f"results/{dataset}_SpotCleanHD_clean.h5ad")
+    legacy_path = Path(f"results/{dataset}_PythonOpus_clean.h5ad")
+    if not spotcleanhd_path.exists() and legacy_path.exists():
+        spotcleanhd_path = legacy_path
 
     r_adata = sc.read_h5ad(str(r_path)) if r_path.exists() else None
-    opus_adata = sc.read_h5ad(str(opus_path)) if opus_path.exists() else None
+    spotcleanhd_adata = (
+        sc.read_h5ad(str(spotcleanhd_path)) if spotcleanhd_path.exists() else None
+    )
 
-    if r_adata is None and opus_adata is None:
+    if r_adata is None and spotcleanhd_adata is None:
         print("  No results found for either model.")
         return
 
@@ -131,8 +136,8 @@ def plot_chimeric(dataset: str):
     all_obs = [raw_adata.obs_names]
     if r_adata is not None:
         all_obs.append(r_adata.obs_names)
-    if opus_adata is not None:
-        all_obs.append(opus_adata.obs_names)
+    if spotcleanhd_adata is not None:
+        all_obs.append(spotcleanhd_adata.obs_names)
 
     common_bcs = sorted(set.intersection(*[set(o) for o in all_obs]))
     print(f"  Common barcodes: {len(common_bcs)}")
@@ -140,11 +145,11 @@ def plot_chimeric(dataset: str):
     raw_adata = raw_adata[common_bcs].copy()
     if r_adata is not None:
         r_adata = r_adata[common_bcs].copy()
-    if opus_adata is not None:
-        opus_adata = opus_adata[common_bcs].copy()
+    if spotcleanhd_adata is not None:
+        spotcleanhd_adata = spotcleanhd_adata[common_bcs].copy()
 
     # ---- Assign spatial coordinates ----
-    for ad_obj in [raw_adata, r_adata, opus_adata]:
+    for ad_obj in [raw_adata, r_adata, spotcleanhd_adata]:
         if ad_obj is None:
             continue
         overlap_cols = [c for c in positions.columns if c in ad_obj.obs.columns]
@@ -158,8 +163,8 @@ def plot_chimeric(dataset: str):
         
     if r_adata is not None:
         r_adata.obsm['spatial'] = raw_adata.obsm['spatial'].copy()
-    if opus_adata is not None:
-        opus_adata.obsm['spatial'] = raw_adata.obsm['spatial'].copy()
+    if spotcleanhd_adata is not None:
+        spotcleanhd_adata.obsm['spatial'] = raw_adata.obsm['spatial'].copy()
 
     # ---- Find appropriate markers ----
     markers = _find_top_markers(raw_adata, species_info, n_per_species=3)
@@ -167,7 +172,7 @@ def plot_chimeric(dataset: str):
     # ---- Add total species UMIs ----
     human_prefix = "GRCh38_"
     mouse_prefix = "mm10___"
-    for ad_obj in [raw_adata, r_adata, opus_adata]:
+    for ad_obj in [raw_adata, r_adata, spotcleanhd_adata]:
         if ad_obj is not None:
             human_genes = [g for g in ad_obj.var_names if g.startswith(human_prefix)]
             mouse_genes = [g for g in ad_obj.var_names if g.startswith(mouse_prefix)]
@@ -203,8 +208,8 @@ def plot_chimeric(dataset: str):
         panels = [("Raw", raw_adata)]
         if r_adata is not None:
             panels.append(("R SpotClean", r_adata))
-        if opus_adata is not None:
-            panels.append(("Python Opus", opus_adata))
+        if spotcleanhd_adata is not None:
+            panels.append(("SpotCleanHD", spotcleanhd_adata))
 
         n_panels = len(panels)
         fig, axes = plt.subplots(1, n_panels, figsize=(6 * n_panels, 5))
@@ -263,12 +268,12 @@ def plot_chimeric(dataset: str):
 
     # ---- Cross-species contamination summary plot ----
     _plot_contamination_summary(
-        dataset, raw_adata, r_adata, opus_adata, species_info, positions,
+        dataset, raw_adata, r_adata, spotcleanhd_adata, species_info, positions,
     )
 
 
 def _plot_contamination_summary(
-    dataset, raw_adata, r_adata, opus_adata, species_info, positions,
+    dataset, raw_adata, r_adata, spotcleanhd_adata, species_info, positions,
 ):
     """Per-spot cross-species contamination rate spatial overlay."""
     human_prefix = "GRCh38_"
@@ -298,8 +303,8 @@ def _plot_contamination_summary(
     panels = [("Raw", raw_adata)]
     if r_adata is not None:
         panels.append(("R SpotClean", r_adata))
-    if opus_adata is not None:
-        panels.append(("Python Opus", opus_adata))
+    if spotcleanhd_adata is not None:
+        panels.append(("SpotCleanHD", spotcleanhd_adata))
 
     n_panels = len(panels)
     fig, axes = plt.subplots(1, n_panels, figsize=(6 * n_panels, 5))

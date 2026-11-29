@@ -55,12 +55,17 @@ def load_exported_data(data_dir):
     
     return raw_adata, r_adata
 
-def run_opus(raw_adata, h5ad_out):
+def run_spotcleanhd(raw_adata, h5ad_out):
     if os.path.exists(h5ad_out):
-        print(f"Loading cached Opus results from {h5ad_out}")
+        print(f"Loading cached SpotCleanHD results from {h5ad_out}")
         return sc.read_h5ad(h5ad_out)
+
+    legacy_h5ad = h5ad_out.replace("_SpotCleanHD_", "_PythonOpus_")
+    if os.path.exists(legacy_h5ad):
+        print(f"Loading legacy cached SpotCleanHD results from {legacy_h5ad}")
+        return sc.read_h5ad(legacy_h5ad)
         
-    print("Running Python Opus SpotClean...")
+    print("Running SpotCleanHD...")
     config = spotcleanhd.SpotCleanConfig(
         candidate_radii=(5, 10, 15, 20, 25, 30),
         max_iter=50,
@@ -72,18 +77,22 @@ def run_opus(raw_adata, h5ad_out):
     )
     model = spotcleanhd.SpotCleanHD(config)
     
-    opus_adata = model.fit_transform(raw_adata)
-    opus_adata.write(h5ad_out)
-    return opus_adata
+    spotcleanhd_adata = model.fit_transform(raw_adata)
+    spotcleanhd_adata.write(h5ad_out)
+    return spotcleanhd_adata
 
-def plot_colorectal(raw_adata, r_adata, opus_adata):
+def plot_colorectal(raw_adata, r_adata, spotcleanhd_adata):
     print("Plotting colorectal markers...")
     
     # Align barcodes
-    common_bcs = sorted(set(raw_adata.obs_names) & set(r_adata.obs_names) & set(opus_adata.obs_names))
+    common_bcs = sorted(
+        set(raw_adata.obs_names)
+        & set(r_adata.obs_names)
+        & set(spotcleanhd_adata.obs_names)
+    )
     raw = raw_adata[common_bcs].copy()
     r = r_adata[common_bcs].copy()
-    opus = opus_adata[common_bcs].copy()
+    spotcleanhd_result = spotcleanhd_adata[common_bcs].copy()
     
     # Markers from paper Fig 7
     markers = ["IGHG4", "IGHG3", "IGHG1"]
@@ -92,13 +101,17 @@ def plot_colorectal(raw_adata, r_adata, opus_adata):
     cmap = mcolors.LinearSegmentedColormap.from_list("custom_bgy", ["blue", "green", "yellow"])
     cmap.set_under("lightgray")
     
-    for ad_obj in [raw, r, opus]:
+    for ad_obj in [raw, r, spotcleanhd_result]:
         sc.pp.log1p(ad_obj)
         # Rotate 180 degrees from previous configuration -> [row, col]
         orig_sp = ad_obj.obsm["spatial"]
         ad_obj.obsm["spatial"] = np.column_stack([orig_sp[:, 1], orig_sp[:, 0]])
 
-    panels = [("Raw", raw), ("R SpotClean", r), ("Python Opus", opus)]
+    panels = [
+        ("Raw", raw),
+        ("R SpotClean", r),
+        ("SpotCleanHD", spotcleanhd_result),
+    ]
     
     for marker in markers:
         if marker not in raw.var_names:
@@ -152,8 +165,8 @@ if __name__ == "__main__":
     raw_adata, r_adata = load_exported_data(data_dir)
     print(f"Loaded raw: {raw_adata.shape}, R: {r_adata.shape}")
     
-    h5ad_out = "results/colorectal_PythonOpus_clean.h5ad"
-    opus_adata = run_opus(raw_adata, h5ad_out)
+    h5ad_out = "results/colorectal_SpotCleanHD_clean.h5ad"
+    spotcleanhd_adata = run_spotcleanhd(raw_adata, h5ad_out)
     
-    plot_colorectal(raw_adata, r_adata, opus_adata)
+    plot_colorectal(raw_adata, r_adata, spotcleanhd_adata)
     print("Done!")
